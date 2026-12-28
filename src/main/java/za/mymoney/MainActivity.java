@@ -238,6 +238,7 @@ public class MainActivity extends Activity {
     }
 
     private void page(LinearLayout list, View.OnClickListener add, String total, long sum) {
+        bar.addView(button("+", add));
         LinearLayout screen = column();
         screen.setBackgroundColor(0xFF000000);
         ScrollView scroll = new ScrollView(this);
