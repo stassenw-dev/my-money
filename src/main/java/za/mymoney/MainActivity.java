@@ -238,7 +238,6 @@ public class MainActivity extends Activity {
     }
 
     private void page(LinearLayout list, View.OnClickListener add, String total, long sum) {
-        bar.addView(button("+", add));
         LinearLayout screen = column();
         screen.setBackgroundColor(0xFF000000);
         ScrollView scroll = new ScrollView(this);
@@ -248,6 +247,7 @@ public class MainActivity extends Activity {
         bar.setBackgroundColor(0xFF303030);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.addView(button("+", add));
+        bar.addView(button("⋮", v -> startActivity(new android.content.Intent(this, BackupActivity.class))));
         TextView amount = text(total, 22);
         amount.setGravity(Gravity.END);
         amount.setTextColor(colour(sum));
