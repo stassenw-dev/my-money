@@ -149,7 +149,7 @@ public class MainActivity extends Activity {
             list.addView(line, new LinearLayout.LayoutParams(-1, 3));
         }
         if (accounts.length() == 0) list.addView(text("Tap + to add your first account", 18));
-        total.setText(money(sum));
+        total.setText("Total " + money(sum));
         total.setTextColor(sum < 0 ? 0xFFEF5350 : 0xFF66BB6A);
     }
 
