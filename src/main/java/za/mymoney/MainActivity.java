@@ -7,16 +7,20 @@ import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.method.DigitsKeyListener;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import org.json.*;
+import java.math.BigDecimal;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
 public class MainActivity extends Activity {
     private JSONArray accounts;
     private Runnable back;
+
+    interface Action { void run() throws JSONException; }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -33,10 +37,12 @@ public class MainActivity extends Activity {
         LinearLayout list = column();
         long sum = 0;
         SimpleDateFormat date = new SimpleDateFormat("M/d/yy", Locale.US);
-        for (int i = 0; i < accounts.length(); i++) {
-            JSONObject a = accounts.optJSONObject(i);
+        List<JSONObject> order = new ArrayList<>();
+        for (int i = 0; i < accounts.length(); i++) order.add(accounts.optJSONObject(i));
+        Collections.sort(order, (x, y) -> Boolean.compare(x.optBoolean("closed"), y.optBoolean("closed")));
+        for (JSONObject a : order) {
             long b = balance(a);
-            sum += b;
+            if (a.optBoolean("inTotal", true)) sum += b;
             JSONArray items = a.optJSONArray("items");
             String last = items.length() == 0 ? "" :
                     date.format(new Date(items.optJSONObject(items.length() - 1).optLong("time")));
@@ -45,23 +51,133 @@ public class MainActivity extends Activity {
             row.setPadding(30, 10, 0, 10);
             View icon = new View(this);
             GradientDrawable card = new GradientDrawable();
-            card.setColor(0xFF2196F3);
+            card.setColor(a.optBoolean("closed") ? 0xFF666666 : 0xFF2196F3);
             card.setCornerRadius(12);
             icon.setBackground(card);
             row.addView(icon, new LinearLayout.LayoutParams(140, 95));
             String type = a.optString("type");
-            row.addView(text((type.isEmpty() ? "Account" : type) + "\n" + a.optString("name")
+            row.addView(text((type.isEmpty() ? "Account" : type)
+                    + (a.optBoolean("closed") ? " (closed)" : "") + "\n" + a.optString("name")
                     + "\n" + last, 17), new LinearLayout.LayoutParams(0, -2, 1));
             TextView amount = text(money(b), 20);
             amount.setTextColor(colour(b));
             row.addView(amount);
             row.setOnClickListener(v -> transaction(a, Calendar.getInstance(), null, this::goHome));
-            row.setOnLongClickListener(v -> { blotter(a); return true; });
+            row.setOnLongClickListener(v -> { menu(a); return true; });
             list.addView(row);
             line(list);
         }
         if (accounts.length() == 0) list.addView(text("Tap + to add your first account", 18));
-        page(list, v -> addAccount(), "Total " + money(sum), sum);
+        page(list, v -> accountForm(null), "Total " + money(sum), sum);
+    }
+
+    private void menu(JSONObject a) {
+        boolean closed = a.optBoolean("closed");
+        String[] options = {"Blotter", "Info", "Transaction", "Transfer", "Balance", "Edit",
+                closed ? "Reopen account" : "Close account", "Delete account"};
+        new AlertDialog.Builder(this).setTitle(a.optString("name")).setItems(options, (d, i) -> {
+            if (i == 0) blotter(a);
+            if (i == 1) new AlertDialog.Builder(this).setTitle(a.optString("name"))
+                    .setMessage("Type: " + a.optString("type")
+                            + "\nTransactions: " + a.optJSONArray("items").length()
+                            + "\nBalance: " + money(balance(a))
+                            + "\nIn totals: " + (a.optBoolean("inTotal", true) ? "Yes" : "No"))
+                    .setPositiveButton("OK", null).show();
+            if (i == 2) transaction(a, Calendar.getInstance(), null, this::goHome);
+            if (i == 3) transfer(a);
+            if (i == 4) correct(a);
+            if (i == 5) accountForm(a);
+            if (i == 6) ask((closed ? "Reopen " : "Close ") + a.optString("name") + "?", null, "Yes", () -> {
+                a.put("closed", !closed);
+                finishChange();
+            });
+            if (i == 7) ask("Delete " + a.optString("name") + " and all its transactions?", null, "Delete", () -> {
+                for (int n = accounts.length() - 1; n >= 0; n--)
+                    if (accounts.optJSONObject(n) == a) accounts.remove(n);
+                finishChange();
+            });
+        }).show();
+    }
+
+    private void accountForm(JSONObject a) {
+        LinearLayout box = column();
+        EditText name = field(box, "Account name");
+        EditText type = field(box, "Type, e.g. Debit Card or Cash");
+        CheckBox inTotal = new CheckBox(this);
+        inTotal.setText("Include in totals");
+        inTotal.setChecked(a == null || a.optBoolean("inTotal", true));
+        box.addView(inTotal);
+        if (a != null) {
+            name.setText(a.optString("name"));
+            type.setText(a.optString("type"));
+        }
+        ask(a == null ? "New account" : "Edit account", box, "Save", () -> {
+            String n = name.getText().toString().trim();
+            if (n.isEmpty()) return;
+            JSONObject target = a;
+            if (target == null) {
+                target = new JSONObject().put("items", new JSONArray());
+                accounts.put(target);
+            }
+            target.put("name", n).put("type", type.getText().toString().trim())
+                    .put("inTotal", inTotal.isChecked());
+            finishChange();
+        });
+    }
+
+    private void transfer(JSONObject from) {
+        List<JSONObject> others = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject o = accounts.optJSONObject(i);
+            if (o == from || o.optBoolean("closed")) continue;
+            others.add(o);
+            names.add(o.optString("name"));
+        }
+        if (others.isEmpty()) {
+            toast("Add a second account first");
+            return;
+        }
+        LinearLayout box = column();
+        box.addView(text("To account", 14));
+        Spinner to = new Spinner(this);
+        to.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+        box.addView(to);
+        EditText amount = moneyField(box, "Amount");
+        EditText note = field(box, "Note");
+        ask("Transfer from " + from.optString("name"), box, "Save", () -> {
+            Long value = parse(amount);
+            if (value == null || value <= 0) {
+                toast("Not saved: check the amount");
+                return;
+            }
+            JSONObject target = others.get(to.getSelectedItemPosition());
+            long now = System.currentTimeMillis();
+            String id = UUID.randomUUID().toString();
+            String n = note.getText().toString();
+            rebuild(from, null, new JSONObject().put("cents", -value).put("time", now).put("note", n)
+                    .put("id", id).put("transfer", "» " + target.optString("name")));
+            rebuild(target, null, new JSONObject().put("cents", value.longValue()).put("time", now)
+                    .put("note", n).put("id", id).put("transfer", "« " + from.optString("name")));
+            finishChange();
+        });
+    }
+
+    private void correct(JSONObject a) {
+        LinearLayout box = column();
+        box.addView(text("Balance now: " + money(balance(a)), 16));
+        EditText real = moneyField(box, "Real balance");
+        ask("Balance", box, "Save", () -> {
+            Long value = parse(real);
+            if (value == null) {
+                toast("Not saved: check the amount");
+                return;
+            }
+            long difference = value - balance(a);
+            if (difference != 0) rebuild(a, null, new JSONObject().put("cents", difference)
+                    .put("time", System.currentTimeMillis()).put("note", "Balance adjustment"));
+            finishChange();
+        });
     }
 
     private void blotter(JSONObject account) {
@@ -78,7 +194,8 @@ public class MainActivity extends Activity {
             when.setTimeInMillis(t.optLong("time"));
             int day = when.get(Calendar.DAY_OF_WEEK);
             String weekend = day == Calendar.SATURDAY || day == Calendar.SUNDAY ? "#E57373" : "#888888";
-            String title = paint("#FFFFFF", t.optString("category") + " " + t.optString("note"))
+            String title = paint("#FF9800", t.optString("transfer")) + " "
+                    + paint("#FFFFFF", t.optString("category") + " " + t.optString("note"))
                     + " " + paint("#33B5E5", t.optString("payee"));
             String left = account.optString("name") + " " + paint("#FFD740", t.optString("project"))
                     + "<br>" + title + "<br>" + paint(weekend, date.format(when.getTime()));
@@ -87,13 +204,31 @@ public class MainActivity extends Activity {
             running -= value;
 
             LinearLayout row = new LinearLayout(this);
-            row.addView(text("", 16), new LinearLayout.LayoutParams(0, -2, 1));
-            ((TextView) row.getChildAt(0)).setText(Html.fromHtml(left, Html.FROM_HTML_MODE_LEGACY));
+            TextView details = text("", 16);
+            details.setText(Html.fromHtml(left, Html.FROM_HTML_MODE_LEGACY));
+            row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
             TextView amounts = text("", 16);
             amounts.setText(Html.fromHtml(right, Html.FROM_HTML_MODE_LEGACY));
             amounts.setGravity(Gravity.END);
             row.addView(amounts);
-            row.setOnClickListener(v -> transaction(account, when, t, () -> blotter(account)));
+            row.setOnClickListener(v -> {
+                if (!t.has("transfer")) {
+                    transaction(account, when, t, () -> blotter(account));
+                    return;
+                }
+                ask("Delete this transfer from both accounts?", null, "Delete", () -> {
+                    for (int a = 0; a < accounts.length(); a++) {
+                        JSONObject other = accounts.getJSONObject(a);
+                        JSONArray all = other.getJSONArray("items");
+                        for (int n = all.length() - 1; n >= 0; n--) {
+                            JSONObject item = all.getJSONObject(n);
+                            if (item.optString("id").equals(t.optString("id"))) rebuild(other, item, null);
+                        }
+                    }
+                    store("data", accounts);
+                    blotter(account);
+                });
+            });
             list.addView(row);
             line(list);
         }
@@ -118,25 +253,6 @@ public class MainActivity extends Activity {
         bar.addView(amount, new LinearLayout.LayoutParams(0, -2, 1));
         screen.addView(bar);
         setContentView(screen);
-    }
-
-    private void addAccount() {
-        LinearLayout box = column();
-        EditText name = field(box, "Account name");
-        EditText type = field(box, "Type, e.g. Debit Card or Cash");
-        new AlertDialog.Builder(this).setTitle("New account").setView(box)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (d, w) -> {
-                    String n = name.getText().toString().trim();
-                    if (n.isEmpty()) return;
-                    try {
-                        accounts.put(new JSONObject().put("name", n)
-                                .put("type", type.getText().toString().trim())
-                                .put("items", new JSONArray()));
-                    } catch (JSONException e) { throw new RuntimeException(e); }
-                    store("data", accounts);
-                    goHome();
-                }).show();
     }
 
     private void transaction(JSONObject start, Calendar when, JSONObject old, Runnable ret) {
@@ -223,7 +339,7 @@ public class MainActivity extends Activity {
             String c = (cents.getText().toString() + "00").substring(0, 2);
             long value = (r.isEmpty() ? 0 : Long.parseLong(r)) * 100 + Long.parseLong(c);
             if (value == 0) {
-                Toast.makeText(this, "Enter an amount", Toast.LENGTH_SHORT).show();
+                toast("Enter an amount");
                 return;
             }
             try {
@@ -240,7 +356,7 @@ public class MainActivity extends Activity {
             store("data", accounts);
             if (old == null) getPreferences(MODE_PRIVATE).edit()
                     .putString("project", (String) project.getTag()).apply();
-            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+            toast("Saved");
             if ("new".equals(v.getTag())) transaction(account[0], when, null, ret); else ret.run();
         };
 
@@ -248,15 +364,12 @@ public class MainActivity extends Activity {
         bottom.addView(button("Save", done), new LinearLayout.LayoutParams(0, -2, 1));
         Button second = button(old == null ? "Save&New" : "Delete", done);
         second.setTag("new");
-        if (old != null) second.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Delete this transaction?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Delete", (d, w) -> {
-                    try { rebuild(start, old, null); }
-                    catch (JSONException e) { throw new RuntimeException(e); }
+        if (old != null) second.setOnClickListener(v ->
+                ask("Delete this transaction?", null, "Delete", () -> {
+                    rebuild(start, old, null);
                     store("data", accounts);
                     ret.run();
-                }).show());
+                }));
         bottom.addView(second, new LinearLayout.LayoutParams(0, -2, 1));
         screen.addView(bottom);
         setContentView(screen);
@@ -285,15 +398,13 @@ public class MainActivity extends Activity {
                     .setPositiveButton("+ New", (d, w) -> {
                         LinearLayout box = column();
                         EditText name = field(box, label + " name");
-                        new AlertDialog.Builder(this).setTitle("New " + label).setView(box)
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Add", (d2, w2) -> {
-                                    String n = name.getText().toString().trim();
-                                    if (n.isEmpty()) return;
-                                    names.put(n);
-                                    store(key, names);
-                                    choose(view, label, n);
-                                }).show();
+                        ask("New " + label, box, "Add", () -> {
+                            String n = name.getText().toString().trim();
+                            if (n.isEmpty()) return;
+                            names.put(n);
+                            store(key, names);
+                            choose(view, label, n);
+                        });
                     }).show();
         });
         form.addView(view);
@@ -303,6 +414,38 @@ public class MainActivity extends Activity {
     private void choose(TextView view, String label, String value) {
         view.setTag(value);
         view.setText(label + "  ▾\n" + (value.isEmpty() ? "None" : value));
+    }
+
+    private void ask(String title, View view, String ok, Action action) {
+        new AlertDialog.Builder(this).setTitle(title).setView(view)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(ok, (d, w) -> {
+                    try { action.run(); } catch (JSONException e) { throw new RuntimeException(e); }
+                }).show();
+    }
+
+    private void finishChange() {
+        store("data", accounts);
+        goHome();
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private static Long parse(EditText field) {
+        try {
+            return new BigDecimal(field.getText().toString().trim().replace(',', '.'))
+                    .movePointRight(2).longValueExact();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private EditText moneyField(LinearLayout box, String hint) {
+        EditText e = field(box, hint);
+        e.setKeyListener(DigitsKeyListener.getInstance("0123456789.,-"));
+        return e;
     }
 
     private static String paint(String colour, String s) {
