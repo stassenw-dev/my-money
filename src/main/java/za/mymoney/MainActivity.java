@@ -3,8 +3,10 @@ package za.mymoney;
 import android.app.*;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
@@ -14,38 +16,108 @@ import java.util.*;
 
 public class MainActivity extends Activity {
     private JSONArray accounts;
-    private LinearLayout home, list;
-    private TextView total;
-    private boolean editing;
+    private Runnable back;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         accounts = saved("data");
-        home = column();
-        home.setBackgroundColor(0xFF000000);
-        list = column();
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(list);
-        home.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout bar = new LinearLayout(this);
-        bar.setBackgroundColor(0xFF303030);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(button("+", v -> addAccount()));
-        total = text("", 22);
-        total.setGravity(Gravity.END);
-        bar.addView(total, new LinearLayout.LayoutParams(0, -2, 1));
-        home.addView(bar);
         goHome();
     }
 
-    private void goHome() {
-        editing = false;
-        setContentView(home);
-        show();
+    @Override public void onBackPressed() {
+        if (back != null) back.run(); else super.onBackPressed();
     }
 
-    @Override public void onBackPressed() {
-        if (editing) goHome(); else super.onBackPressed();
+    private void goHome() {
+        back = null;
+        LinearLayout list = column();
+        long sum = 0;
+        SimpleDateFormat date = new SimpleDateFormat("M/d/yy", Locale.US);
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject a = accounts.optJSONObject(i);
+            long b = balance(a);
+            sum += b;
+            JSONArray items = a.optJSONArray("items");
+            String last = items.length() == 0 ? "" :
+                    date.format(new Date(items.optJSONObject(items.length() - 1).optLong("time")));
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(30, 10, 0, 10);
+            View icon = new View(this);
+            GradientDrawable card = new GradientDrawable();
+            card.setColor(0xFF2196F3);
+            card.setCornerRadius(12);
+            icon.setBackground(card);
+            row.addView(icon, new LinearLayout.LayoutParams(140, 95));
+            String type = a.optString("type");
+            row.addView(text((type.isEmpty() ? "Account" : type) + "\n" + a.optString("name")
+                    + "\n" + last, 17), new LinearLayout.LayoutParams(0, -2, 1));
+            TextView amount = text(money(b), 20);
+            amount.setTextColor(colour(b));
+            row.addView(amount);
+            row.setOnClickListener(v -> transaction(a, Calendar.getInstance(), null, this::goHome));
+            row.setOnLongClickListener(v -> { blotter(a); return true; });
+            list.addView(row);
+            line(list);
+        }
+        if (accounts.length() == 0) list.addView(text("Tap + to add your first account", 18));
+        page(list, v -> addAccount(), "Total " + money(sum), sum);
+    }
+
+    private void blotter(JSONObject account) {
+        back = this::goHome;
+        LinearLayout list = column();
+        list.addView(text(account.optString("name") + " · Blotter", 24));
+        JSONArray items = account.optJSONArray("items");
+        long running = balance(account);
+        SimpleDateFormat date = new SimpleDateFormat("EEE, MMM d, HH:mm", Locale.US);
+        for (int i = items.length() - 1; i >= 0; i--) {
+            JSONObject t = items.optJSONObject(i);
+            long value = t.optLong("cents");
+            Calendar when = Calendar.getInstance();
+            when.setTimeInMillis(t.optLong("time"));
+            int day = when.get(Calendar.DAY_OF_WEEK);
+            String weekend = day == Calendar.SATURDAY || day == Calendar.SUNDAY ? "#E57373" : "#888888";
+            String title = paint("#FFFFFF", t.optString("category") + " " + t.optString("note"))
+                    + " " + paint("#33B5E5", t.optString("payee"));
+            String left = account.optString("name") + " " + paint("#FFD740", t.optString("project"))
+                    + "<br>" + title + "<br>" + paint(weekend, date.format(when.getTime()));
+            String right = paint(value < 0 ? "#EF5350" : "#66BB6A", money(value))
+                    + "<br>" + paint("#888888", money(running));
+            running -= value;
+
+            LinearLayout row = new LinearLayout(this);
+            row.addView(text("", 16), new LinearLayout.LayoutParams(0, -2, 1));
+            ((TextView) row.getChildAt(0)).setText(Html.fromHtml(left, Html.FROM_HTML_MODE_LEGACY));
+            TextView amounts = text("", 16);
+            amounts.setText(Html.fromHtml(right, Html.FROM_HTML_MODE_LEGACY));
+            amounts.setGravity(Gravity.END);
+            row.addView(amounts);
+            row.setOnClickListener(v -> transaction(account, when, t, () -> blotter(account)));
+            list.addView(row);
+            line(list);
+        }
+        long total = balance(account);
+        page(list, v -> transaction(account, Calendar.getInstance(), null, () -> blotter(account)),
+                money(total), total);
+    }
+
+    private void page(LinearLayout list, View.OnClickListener add, String total, long sum) {
+        LinearLayout screen = column();
+        screen.setBackgroundColor(0xFF000000);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackgroundColor(0xFF303030);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(button("+", add));
+        TextView amount = text(total, 22);
+        amount.setGravity(Gravity.END);
+        amount.setTextColor(colour(sum));
+        bar.addView(amount, new LinearLayout.LayoutParams(0, -2, 1));
+        screen.addView(bar);
+        setContentView(screen);
     }
 
     private void addAccount() {
@@ -63,14 +135,14 @@ public class MainActivity extends Activity {
                                 .put("items", new JSONArray()));
                     } catch (JSONException e) { throw new RuntimeException(e); }
                     store("data", accounts);
-                    show();
+                    goHome();
                 }).show();
     }
 
-    private void transaction(JSONObject start, Calendar when) {
-        editing = true;
+    private void transaction(JSONObject start, Calendar when, JSONObject old, Runnable ret) {
+        back = ret;
         JSONObject[] account = {start};
-        boolean[] income = {false};
+        boolean[] income = {old != null && old.optLong("cents") > 0};
         LinearLayout screen = column();
         screen.setBackgroundColor(0xFF000000);
         LinearLayout form = column();
@@ -114,33 +186,38 @@ public class MainActivity extends Activity {
         });
         form.addView(from);
 
-        TextView payee = chooser(form, "Payee", "payees", "");
-        TextView category = chooser(form, "Category", "categories", "");
+        JSONObject was = old == null ? new JSONObject() : old;
+        TextView payee = chooser(form, "Payee", "payees", was.optString("payee"));
+        TextView category = chooser(form, "Category", "categories", was.optString("category"));
 
         form.addView(text("Amount (ZAR)", 14));
-        LinearLayout money = new LinearLayout(this);
-        Button sign = button("−", null);
+        LinearLayout amountRow = new LinearLayout(this);
+        Button sign = button(income[0] ? "+" : "−", null);
         sign.setTextSize(28);
-        sign.setTextColor(0xFFEF5350);
+        sign.setTextColor(income[0] ? 0xFF66BB6A : 0xFFEF5350);
         sign.setOnClickListener(v -> {
             income[0] = !income[0];
             sign.setText(income[0] ? "+" : "−");
             sign.setTextColor(income[0] ? 0xFF66BB6A : 0xFFEF5350);
         });
-        money.addView(sign);
+        amountRow.addView(sign);
         EditText rands = digits("0", 9);
         rands.setGravity(Gravity.END);
-        money.addView(rands, new LinearLayout.LayoutParams(0, -2, 3));
-        money.addView(text(",", 20));
+        amountRow.addView(rands, new LinearLayout.LayoutParams(0, -2, 3));
+        amountRow.addView(text(",", 20));
         EditText cents = digits("00", 2);
-        money.addView(cents, new LinearLayout.LayoutParams(0, -2, 1));
-        form.addView(money);
-
+        amountRow.addView(cents, new LinearLayout.LayoutParams(0, -2, 1));
+        form.addView(amountRow);
         EditText note = field(form, "Note");
-        TextView project = chooser(form, "Project", "projects",
-                getPreferences(MODE_PRIVATE).getString("project", ""));
+        if (old != null) {
+            long abs = Math.abs(old.optLong("cents"));
+            rands.setText(String.valueOf(abs / 100));
+            cents.setText(String.format(Locale.US, "%02d", abs % 100));
+            note.setText(old.optString("note"));
+        }
+        TextView project = chooser(form, "Project", "projects", old != null ? old.optString("project")
+                : getPreferences(MODE_PRIVATE).getString("project", ""));
 
-        Runnable[] unused = {null};
         View.OnClickListener done = v -> {
             String r = rands.getText().toString();
             String c = (cents.getText().toString() + "00").substring(0, 2);
@@ -150,32 +227,49 @@ public class MainActivity extends Activity {
                 return;
             }
             try {
-                List<JSONObject> items = new ArrayList<>();
-                JSONArray old = account[0].getJSONArray("items");
-                for (int i = 0; i < old.length(); i++) items.add(old.getJSONObject(i));
-                items.add(new JSONObject()
+                JSONObject item = new JSONObject()
                         .put("cents", income[0] ? value : -value)
                         .put("payee", (String) payee.getTag())
                         .put("category", (String) category.getTag())
                         .put("note", note.getText().toString())
                         .put("project", (String) project.getTag())
-                        .put("time", when.getTimeInMillis()));
-                Collections.sort(items, (a, b) -> Long.compare(a.optLong("time"), b.optLong("time")));
-                account[0].put("items", new JSONArray(items));
+                        .put("time", when.getTimeInMillis());
+                if (old != null) rebuild(start, old, null);
+                rebuild(account[0], null, item);
             } catch (JSONException e) { throw new RuntimeException(e); }
             store("data", accounts);
-            getPreferences(MODE_PRIVATE).edit().putString("project", (String) project.getTag()).apply();
+            if (old == null) getPreferences(MODE_PRIVATE).edit()
+                    .putString("project", (String) project.getTag()).apply();
             Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
-            if ("new".equals(v.getTag())) transaction(account[0], when); else goHome();
+            if ("new".equals(v.getTag())) transaction(account[0], when, null, ret); else ret.run();
         };
 
         LinearLayout bottom = new LinearLayout(this);
         bottom.addView(button("Save", done), new LinearLayout.LayoutParams(0, -2, 1));
-        Button more = button("Save&New", done);
-        more.setTag("new");
-        bottom.addView(more, new LinearLayout.LayoutParams(0, -2, 1));
+        Button second = button(old == null ? "Save&New" : "Delete", done);
+        second.setTag("new");
+        if (old != null) second.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Delete this transaction?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> {
+                    try { rebuild(start, old, null); }
+                    catch (JSONException e) { throw new RuntimeException(e); }
+                    store("data", accounts);
+                    ret.run();
+                }).show());
+        bottom.addView(second, new LinearLayout.LayoutParams(0, -2, 1));
         screen.addView(bottom);
         setContentView(screen);
+    }
+
+    private void rebuild(JSONObject account, JSONObject remove, JSONObject add) throws JSONException {
+        List<JSONObject> items = new ArrayList<>();
+        JSONArray current = account.getJSONArray("items");
+        for (int i = 0; i < current.length(); i++) items.add(current.getJSONObject(i));
+        items.remove(remove);
+        if (add != null) items.add(add);
+        Collections.sort(items, (a, b) -> Long.compare(a.optLong("time"), b.optLong("time")));
+        account.put("items", new JSONArray(items));
     }
 
     private TextView chooser(LinearLayout form, String label, String key, String value) {
@@ -211,65 +305,18 @@ public class MainActivity extends Activity {
         view.setText(label + "  ▾\n" + (value.isEmpty() ? "None" : value));
     }
 
-    private void blotter(JSONObject account) {
-        JSONArray items = account.optJSONArray("items");
-        StringBuilder out = new StringBuilder();
-        long running = balance(account);
-        SimpleDateFormat date = new SimpleDateFormat("EEE, MMM d, HH:mm", Locale.US);
-        for (int i = items.length() - 1; i >= 0; i--) {
-            JSONObject t = items.optJSONObject(i);
-            for (String key : new String[]{"project", "category", "payee", "note"}) {
-                String s = t.optString(key);
-                if (!s.isEmpty()) out.append(s).append('\n');
-            }
-            out.append(date.format(new Date(t.optLong("time")))).append('\n')
-               .append(money(t.optLong("cents")))
-               .append("   (balance ").append(money(running)).append(")\n\n");
-            running -= t.optLong("cents");
-        }
-        new AlertDialog.Builder(this).setTitle(account.optString("name"))
-                .setMessage(out.length() == 0 ? "No transactions yet" : out.toString())
-                .setPositiveButton("Close", null).show();
+    private static String paint(String colour, String s) {
+        return "<font color='" + colour + "'>" + TextUtils.htmlEncode(s) + "</font>";
     }
 
-    private void show() {
-        list.removeAllViews();
-        long sum = 0;
-        SimpleDateFormat date = new SimpleDateFormat("M/d/yy", Locale.US);
-        for (int i = 0; i < accounts.length(); i++) {
-            JSONObject a = accounts.optJSONObject(i);
-            long b = balance(a);
-            sum += b;
-            JSONArray items = a.optJSONArray("items");
-            String last = items.length() == 0 ? "" :
-                    date.format(new Date(items.optJSONObject(items.length() - 1).optLong("time")));
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(30, 10, 0, 10);
-            View icon = new View(this);
-            GradientDrawable card = new GradientDrawable();
-            card.setColor(0xFF2196F3);
-            card.setCornerRadius(12);
-            icon.setBackground(card);
-            row.addView(icon, new LinearLayout.LayoutParams(140, 95));
-            String type = a.optString("type");
-            TextView details = text((type.isEmpty() ? "Account" : type) + "\n"
-                    + a.optString("name") + "\n" + last, 17);
-            details.setTextColor(0xFFFFFFFF);
-            row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView amount = text(money(b), 20);
-            amount.setTextColor(b < 0 ? 0xFFEF5350 : 0xFF66BB6A);
-            row.addView(amount);
-            row.setOnClickListener(v -> transaction(a, Calendar.getInstance()));
-            row.setOnLongClickListener(v -> { blotter(a); return true; });
-            list.addView(row);
-            View line = new View(this);
-            line.setBackgroundColor(0xFF222222);
-            list.addView(line, new LinearLayout.LayoutParams(-1, 3));
-        }
-        if (accounts.length() == 0) list.addView(text("Tap + to add your first account", 18));
-        total.setText("Total " + money(sum));
-        total.setTextColor(sum < 0 ? 0xFFEF5350 : 0xFF66BB6A);
+    private static int colour(long value) {
+        return value < 0 ? 0xFFEF5350 : 0xFF66BB6A;
+    }
+
+    private void line(LinearLayout list) {
+        View line = new View(this);
+        line.setBackgroundColor(0xFF222222);
+        list.addView(line, new LinearLayout.LayoutParams(-1, 3));
     }
 
     private long balance(JSONObject account) {
@@ -312,6 +359,7 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(size);
+        t.setTextColor(0xFFFFFFFF);
         t.setPadding(32, 24, 32, 24);
         return t;
     }
