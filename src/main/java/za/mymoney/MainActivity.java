@@ -1,8 +1,10 @@
 package za.mymoney;
 
 import android.app.*;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import org.json.*;
@@ -21,16 +23,24 @@ public class MainActivity extends Activity {
             accounts = new JSONArray(getPreferences(MODE_PRIVATE).getString("data", "[]"));
         } catch (JSONException e) { throw new RuntimeException(e); }
         LinearLayout root = column();
+        root.setBackgroundColor(0xFF000000);
         list = column();
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        total = text("", 22);
-        root.addView(total);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackgroundColor(0xFF303030);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
         Button add = new Button(this);
-        add.setText("+ Account");
+        add.setText("+");
+        add.setTextSize(28);
         add.setOnClickListener(v -> addAccount());
-        root.addView(add);
+        bar.addView(add);
+        total = text("", 22);
+        total.setGravity(Gravity.END);
+        bar.addView(total, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(bar);
         setContentView(root);
         show();
     }
@@ -38,10 +48,13 @@ public class MainActivity extends Activity {
     private void addAccount() {
         LinearLayout box = column();
         EditText name = field(box, "Account name");
+        EditText type = field(box, "Type, e.g. Debit Card or Cash");
         dialog("New account", box, () -> {
             String n = name.getText().toString().trim();
             if (n.isEmpty()) return;
-            accounts.put(new JSONObject().put("name", n).put("items", new JSONArray()));
+            accounts.put(new JSONObject().put("name", n)
+                    .put("type", type.getText().toString().trim())
+                    .put("items", new JSONArray()));
             save();
         });
     }
@@ -97,18 +110,47 @@ public class MainActivity extends Activity {
     private void show() {
         list.removeAllViews();
         long sum = 0;
+        SimpleDateFormat date = new SimpleDateFormat("M/d/yy", Locale.US);
         for (int i = 0; i < accounts.length(); i++) {
             JSONObject a = accounts.optJSONObject(i);
             long b = balance(a);
             sum += b;
-            TextView row = text(a.optString("name") + "\n" + money(b), 20);
-            row.setTextColor(b < 0 ? 0xFFEF5350 : 0xFF66BB6A);
+            JSONArray items = a.optJSONArray("items");
+            String last = items.length() == 0 ? "" :
+                    date.format(new Date(items.optJSONObject(items.length() - 1).optLong("time")));
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(30, 10, 0, 10);
+
+            View icon = new View(this);
+            GradientDrawable card = new GradientDrawable();
+            card.setColor(0xFF2196F3);
+            card.setCornerRadius(12);
+            icon.setBackground(card);
+            row.addView(icon, new LinearLayout.LayoutParams(140, 95));
+
+            String type = a.optString("type");
+            TextView details = text((type.isEmpty() ? "Account" : type) + "\n"
+                    + a.optString("name") + "\n" + last, 17);
+            details.setTextColor(0xFFFFFFFF);
+            row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+
+            TextView amount = text(money(b), 20);
+            amount.setTextColor(b < 0 ? 0xFFEF5350 : 0xFF66BB6A);
+            row.addView(amount);
+
             row.setOnClickListener(v -> addTransaction(a));
             row.setOnLongClickListener(v -> { blotter(a); return true; });
             list.addView(row);
+
+            View line = new View(this);
+            line.setBackgroundColor(0xFF222222);
+            list.addView(line, new LinearLayout.LayoutParams(-1, 3));
         }
-        if (accounts.length() == 0) list.addView(text("Add your first account below", 18));
-        total.setText("Total: " + money(sum));
+        if (accounts.length() == 0) list.addView(text("Tap + to add your first account", 18));
+        total.setText(money(sum));
+        total.setTextColor(sum < 0 ? 0xFFEF5350 : 0xFF66BB6A);
     }
 
     private long balance(JSONObject account) {
